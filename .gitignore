@@ -1,0 +1,15 @@
+# your personal data and output — never commit
+data/
+*.zip
+*.gpx
+*.fit
+*.fit.gz
+*.tcx
+*.tcx.gz
+out/
+runs.html
+
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/

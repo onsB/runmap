@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "runmap"
+version = "0.1.0"
+description = "Put all your runs on one interactive map (Strava export / Garmin FIT files)."
+requires-python = ">=3.10"
+dependencies = ["gpxpy>=1.6", "fitdecode>=0.10"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+runmap = "runmap.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+runmap = ["template.html"]
