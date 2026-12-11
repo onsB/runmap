@@ -148,12 +148,14 @@ yearsEl.appendChild(allBtn);
 const yearBtns = years.map(y => {
   const b = document.createElement('button');
   b.textContent = y; b.className = 'on';
-  b.onclick = (e) => {
-    if (e.shiftKey) { active.has(y) ? active.delete(y) : active.add(y); }
-    else { active.clear(); active.add(y); }
+  b.onclick = () => {
+    if (active.size === years.length) { active.clear(); active.add(y); }  // from "All": start a selection
+    else if (active.has(y)) active.delete(y);
+    else active.add(y);
+    if (!active.size) years.forEach(y => active.add(y));  // nothing left selected: back to all
     syncButtons(); refresh(true);
   };
-  b.title = 'click: only this year · shift-click: toggle';
+  b.title = 'click to add or remove this year';
   yearsEl.appendChild(b);
   return [y, b];
 });
