@@ -10,6 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["gpxpy>=1.6", "fitdecode>=0.10"]
 
 [project.optional-dependencies]
+cities = ["reverse_geocoder>=1.5"]  # offline city lookup for the city bubbles
 dev = ["pytest"]
 
 [project.scripts]

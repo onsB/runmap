@@ -8,6 +8,7 @@
 <style>
   html, body { margin: 0; height: 100%; background: #111; font: 14px/1.4 system-ui, sans-serif; }
   #map { position: absolute; inset: 0; }
+  #map.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
   #panel { position: absolute; top: 12px; left: 56px; z-index: 1000; background: rgba(20,20,20,.88);
            color: #eee; padding: 12px 14px; border-radius: 10px; max-width: 320px;
            box-shadow: 0 2px 12px rgba(0,0,0,.4); }
@@ -18,6 +19,8 @@
            padding: 3px 10px; cursor: pointer; font: inherit; }
   button.on { background: #fc5200; border-color: #fc5200; color: #fff; }
   label { color: #bbb; font-size: 13px; }
+  .swatch { display: inline-block; width: 14px; height: 3px; background: #4cc9f0; vertical-align: middle; margin-right: 4px; }
+  .swatch.city { width: 10px; height: 10px; border-radius: 50%; background: #c77dff; }
   .leaflet-popup-content { font-size: 13px; }
 </style>
 </head>
@@ -28,6 +31,8 @@
   <div id="stats"></div>
   <div class="row" id="years"></div>
   <div class="row">
+    <label id="citiesLabel" hidden><input type="checkbox" id="cities" checked> <span class="swatch city"></span>cities</label>
+    <label id="walksLabel" hidden><input type="checkbox" id="walks" checked> <span class="swatch"></span>walks</label>
     <label><input type="checkbox" id="byYear"> colour by year</label>
     <label><input type="checkbox" id="dark" checked> dark map</label>
   </div>
@@ -35,45 +40,103 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 const RUNS = __DATA__;
+const CITIES = __CITIES__;
 
-const tiles = {
-  dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    { attribution: '&copy; OpenStreetMap &copy; CARTO', maxZoom: 19 }),
-  light: L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
-    { attribution: '&copy; OpenStreetMap &copy; CARTO', maxZoom: 19 }),
-};
 const map = L.map('map', { preferCanvas: true });
-tiles.dark.addTo(map);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 19,
+}).addTo(map);
+// OSM has no dark style: "dark map" inverts the standard tiles with a CSS filter.
+const setDark = on => document.getElementById('map').classList.toggle('dark', on);
+setDark(document.getElementById('dark').checked);
 
 const years = [...new Set(RUNS.map(r => r.date ? r.date.slice(0, 4) : 'unknown'))].sort();
 const palette = ['#fc5200','#ffd23f','#3bceac','#0ead69','#4cc9f0','#7b2cbf','#f15bb5','#ee4266','#9ef01a','#ff9f1c'];
 const yearColour = Object.fromEntries(years.map((y, i) => [y, palette[i % palette.length]]));
 const active = new Set(years);
 
+const KIND_COLOUR = { run: '#fc5200', walk: '#4cc9f0', other: '#aaaaaa' };
+const hasWalks = RUNS.some(r => r.kind === 'walk');
+document.getElementById('walksLabel').hidden = !hasWalks;
+
 const lines = RUNS.map(r => {
+  r.kind = r.kind || 'run';  // maps built before walks existed have no kind
   const year = r.date ? r.date.slice(0, 4) : 'unknown';
-  const line = L.polyline(r.pts, { color: '#fc5200', weight: 2, opacity: 0.45 });
+  const line = L.polyline(r.pts, { color: KIND_COLOUR[r.kind], weight: 2, opacity: 0.45 });
   line.bindPopup(`<b>${escapeHtml(r.name)}</b><br>${r.date || ''} · ${r.km.toFixed(2)} km`);
   line.on('mouseover', () => line.setStyle({ weight: 4, opacity: 1 }).bringToFront());
   line.on('mouseout', () => line.setStyle({ weight: 2, opacity: 0.45 }));
   return { r, year, line };
 });
 
+// City bubbles: area proportional to activities. The scale is fixed to the busiest city over
+// all activities, so filtering by year or hiding walks shrinks bubbles rather than rescaling them.
+map.createPane('cities').style.zIndex = 450;  // above the tracks, below popups
+const cityRenderer = L.svg({ pane: 'cities' });
+const BUBBLE_MAX_PX = 36;
+const cityTotals = CITIES.map(() => 0);
+RUNS.forEach(r => { if (r.city != null) cityTotals[r.city]++; });
+const cityScale = BUBBLE_MAX_PX / Math.sqrt(Math.max(1, ...cityTotals));
+document.getElementById('citiesLabel').hidden = !CITIES.length;
+const bubbles = CITIES.map((c, i) => {
+  const m = L.circleMarker([c.lat, c.lon], {
+    renderer: cityRenderer, color: '#c77dff', weight: 1.5, fillColor: '#c77dff', fillOpacity: 0.35,
+  });
+  m.on('click', () => {
+    const own = lines.filter(l => l.r.city === i && map.hasLayer(l.line)).map(l => l.line);
+    if (own.length) map.fitBounds(L.featureGroup(own).getBounds(), { padding: [20, 20] });
+  });
+  return m;
+});
+
+function refreshCities(shownLines) {
+  const show = document.getElementById('cities').checked;
+  const counts = CITIES.map(() => ({}));
+  for (const l of shownLines) {
+    if (l.r.city == null) continue;
+    const c = counts[l.r.city];
+    c[l.r.kind] = (c[l.r.kind] || 0) + 1;
+  }
+  bubbles.forEach((m, i) => {
+    const c = counts[i], n = Object.values(c).reduce((a, b) => a + b, 0);
+    if (!show || !n) { if (map.hasLayer(m)) map.removeLayer(m); return; }
+    m.setRadius(Math.max(3, cityScale * Math.sqrt(n)));
+    const what = Object.entries(c).map(([k, v]) => `${v} ${k}${v === 1 ? '' : 's'}`).join(' · ');
+    const city = CITIES[i];
+    const others = city.places.filter(p => p !== city.name);
+    const more = others.length
+      ? `<br><span style="color:#888">incl. ${others.slice(0, 6).map(escapeHtml).join(', ')}` +
+        `${others.length > 6 ? '…' : ''}</span>` : '';
+    m.bindTooltip(`<b>${escapeHtml(city.name)}</b> ${escapeHtml(city.cc)}<br>${what}${more}`);
+    if (!map.hasLayer(m)) m.addTo(map);
+  });
+}
+
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 function refresh(fit) {
   const byYear = document.getElementById('byYear').checked;
-  let n = 0, km = 0; const shown = [];
+  const showWalks = document.getElementById('walks').checked;
+  const count = {}; let km = 0; const shown = [], shownLines = [];
   for (const l of lines) {
-    const on = active.has(l.year);
+    const on = active.has(l.year) && (l.r.kind !== 'walk' || showWalks);
     if (on) {
-      l.line.setStyle({ color: byYear ? yearColour[l.year] : '#fc5200' });
+      l.line.setStyle({
+        color: byYear ? yearColour[l.year] : KIND_COLOUR[l.r.kind],
+        dashArray: byYear && l.r.kind === 'walk' ? '4 4' : null,  // keep walks distinguishable by year
+      });
       if (!map.hasLayer(l.line)) l.line.addTo(map);
-      n++; km += l.r.km; shown.push(l.line);
+      count[l.r.kind] = (count[l.r.kind] || 0) + 1; km += l.r.km; shown.push(l.line); shownLines.push(l);
     } else if (map.hasLayer(l.line)) map.removeLayer(l.line);
   }
+  refreshCities(shownLines);
+  const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+  const parts = [plural(count.run || 0, 'run')];
+  if (hasWalks) parts.push(plural(count.walk || 0, 'walk'));
+  if (count.other) parts.push(plural(count.other, 'other'));
   document.getElementById('stats').textContent =
-    `${n.toLocaleString()} runs · ${Math.round(km).toLocaleString()} km`;
+    `${parts.join(' · ')} · ${Math.round(km).toLocaleString()} km`;
   if (fit && shown.length) map.fitBounds(L.featureGroup(shown).getBounds(), { padding: [20, 20] });
 }
 
@@ -100,10 +163,9 @@ function syncButtons() {
 }
 
 document.getElementById('byYear').onchange = () => refresh(false);
-document.getElementById('dark').onchange = (e) => {
-  map.removeLayer(e.target.checked ? tiles.light : tiles.dark);
-  (e.target.checked ? tiles.dark : tiles.light).addTo(map);
-};
+document.getElementById('walks').onchange = () => refresh(false);
+document.getElementById('cities').onchange = () => refresh(false);
+document.getElementById('dark').onchange = (e) => setDark(e.target.checked);
 
 if (RUNS.length) refresh(true); else map.setView([45.5, -73.57], 11);
 </script>

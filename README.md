@@ -37,6 +37,7 @@ Other options:
 
 ```bash
 runmap build data/export.zip data/garmin_fit/ -o runs.html   # combine sources
+runmap build data/export.zip --walks                         # add walks, in their own colour
 runmap build data/export.zip --all-sports                    # include rides, hikes…
 runmap build data/export.zip --trim 200                      # hide start/finish (privacy)
 runmap build data/export.zip --tolerance 10                  # smaller file, coarser lines

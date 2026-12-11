@@ -49,6 +49,39 @@ def test_all_sports_keeps_rides(tmp_path):
     assert len(load([make_export(tmp_path)], runs_only=False)) == 3
 
 
+def test_walks_are_opt_in_and_tagged(tmp_path):
+    d = tmp_path / "acts"
+    d.mkdir()
+    (d / "run.gpx").write_bytes(gpx(45.50))
+    (d / "walk.gpx").write_bytes(gpx(45.56, t="2024-05-02T10:00:00Z", typ="walking"))
+    (d / "ride.gpx").write_bytes(gpx(45.58, t="2024-05-03T10:00:00Z", typ="cycling"))
+    assert len(load([d])) == 1
+    assert len(load([d], walks=True)) == 2
+
+    out = tmp_path / "runs.html"
+    assert main(["build", str(d), "--walks", "-o", str(out)]) == 0
+    data = json.loads(re.search(r"const RUNS = (.*);\n", out.read_text()).group(1))
+    assert sorted(r["kind"] for r in data) == ["run", "walk"]
+
+
+def place(name, lat, lon, admin1="", admin2=""):
+    return {"name": name, "lat": str(lat), "lon": str(lon), "admin1": admin1, "admin2": admin2, "cc": "XX"}
+
+
+def test_city_groups_merge_neighbourhoods_and_prefer_the_city_name():
+    from runmap.cities import group
+    from runmap.parse import Run
+    places = [place("Westmount", 45.483, -73.599, "Quebec"),       # neighbourhood listed first...
+              place("Westmount", 45.483, -73.599, "Quebec"),
+              place("Montreal", 45.509, -73.588, "Quebec", "Montreal"),  # ...but the city names the bubble
+              place("Rome", 41.89, 12.48)]
+    runs = [Run(str(i), "x", None, [(0.0, 0.0), (0.0, 0.001)]) for i in range(len(places))]
+    cities, city_of = group(runs, places)
+    assert [c["name"] for c in cities] == ["Montreal", "Rome"]
+    assert cities[0]["places"] == ["Westmount", "Montreal"]
+    assert city_of == [0, 0, 0, 1]
+
+
 def test_duplicates_across_sources_are_dropped(tmp_path):
     d = tmp_path / "garmin"
     d.mkdir()

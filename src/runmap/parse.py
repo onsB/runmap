@@ -191,21 +191,32 @@ def iter_source(path: Path) -> Iterator[Run]:
 
 
 RUN_SPORTS = {"run", "running", "trail run", "trail_running", "virtualrun", "treadmill"}
+WALK_SPORTS = {"walk", "walking"}
+
+
+def kind(run: Run) -> str:
+    """'run', 'walk' or 'other'. Unknown sport counts as a run (plain GPX often has no type)."""
+    if not run.sport:
+        return "run"
+    s = run.sport.lower().replace("sport.", "").strip()
+    if s in RUN_SPORTS or "run" in s:
+        return "run"
+    if s in WALK_SPORTS:
+        return "walk"
+    return "other"
 
 
 def is_run(run: Run) -> bool:
-    """True for runs. Activities with unknown sport are kept (plain GPX often has no type)."""
-    if not run.sport:
-        return True
-    s = run.sport.lower().replace("sport.", "").strip()
-    return s in RUN_SPORTS or "run" in s
+    return kind(run) == "run"
 
 
-def load(paths: Iterable[Path], runs_only: bool = True) -> list[Run]:
+def load(paths: Iterable[Path], runs_only: bool = True, walks: bool = False) -> list[Run]:
+    """Load activities. runs_only=False keeps every sport; walks=True adds walks to the runs."""
+    keep = {"run", "walk"} if walks else {"run"}
     seen, runs = set(), []
     for p in paths:
         for r in iter_source(p):
-            if runs_only and not is_run(r):
+            if runs_only and kind(r) not in keep:
                 continue
             first = r.points[0]
             key = (r.start, round(first[0], 3), round(first[1], 3))
