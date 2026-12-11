@@ -8,7 +8,10 @@
 <style>
   html, body { margin: 0; height: 100%; background: #111; font: 14px/1.4 system-ui, sans-serif; }
   #map { position: absolute; inset: 0; }
-  #map.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
+  /* Fade the basemap (mostly grey, softer contrast) so tracks stand out from roads: OSM draws
+     highways orange/red, close to the run colour. Only the tile pane is filtered, not the tracks. */
+  #map .leaflet-tile-pane { filter: grayscale(.9) contrast(.8) brightness(1.05); }
+  #map.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) grayscale(.9) brightness(.8) contrast(.8); }
   #panel { position: absolute; top: 12px; left: 56px; z-index: 1000; background: rgba(20,20,20,.88);
            color: #eee; padding: 12px 14px; border-radius: 10px; max-width: 320px;
            box-shadow: 0 2px 12px rgba(0,0,0,.4); }
@@ -22,6 +25,9 @@
   .swatch { display: inline-block; width: 14px; height: 3px; background: #4cc9f0; vertical-align: middle; margin-right: 4px; }
   .swatch.city { width: 10px; height: 10px; border-radius: 50%; background: #c77dff; }
   .leaflet-popup-content { font-size: 13px; }
+  button.city { background: #c77dff; border-color: #c77dff; color: #fff; }
+  select { background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 999px;
+           padding: 2px 6px; font: inherit; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -30,6 +36,15 @@
   <h1>__TITLE__</h1>
   <div id="stats"></div>
   <div class="row" id="years"></div>
+  <div class="row" id="cityRow" hidden><button id="cityChip" class="city" title="show all cities"></button></div>
+  <div class="row">
+    <button id="play" title="draw the selected activities in date order">▶ Replay</button>
+    <select id="speed" title="replay length">
+      <option value="10000">10 s</option>
+      <option value="30000" selected>30 s</option>
+      <option value="60000">60 s</option>
+    </select>
+  </div>
   <div class="row">
     <label id="citiesLabel" hidden><input type="checkbox" id="cities" checked> <span class="swatch city"></span>cities</label>
     <label id="walksLabel" hidden><input type="checkbox" id="walks" checked> <span class="swatch"></span>walks</label>
@@ -83,12 +98,19 @@ const bubbles = CITIES.map((c, i) => {
   const m = L.circleMarker([c.lat, c.lon], {
     renderer: cityRenderer, color: '#c77dff', weight: 1.5, fillColor: '#c77dff', fillOpacity: 0.35,
   });
-  m.on('click', () => {
-    const own = lines.filter(l => l.r.city === i && map.hasLayer(l.line)).map(l => l.line);
-    if (own.length) map.fitBounds(L.featureGroup(own).getBounds(), { padding: [20, 20] });
-  });
+  m.on('click', () => setCity(cityFilter === i ? null : i));  // select the city, or clear it
   return m;
 });
+
+// Selected city (index into CITIES), or null for all. Combines with the year and walks filters.
+let cityFilter = null;
+function setCity(i) {
+  cityFilter = i;
+  document.getElementById('cityRow').hidden = i == null;
+  if (i != null) document.getElementById('cityChip').textContent = `${CITIES[i].name} ✕`;
+  refresh(true);
+}
+document.getElementById('cityChip').onclick = () => setCity(null);
 
 function refreshCities(shownLines) {
   const show = document.getElementById('cities').checked;
@@ -116,11 +138,13 @@ function refreshCities(shownLines) {
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 function refresh(fit) {
+  if (replay) cancelReplay();  // any filter change ends a replay and shows the full selection
   const byYear = document.getElementById('byYear').checked;
   const showWalks = document.getElementById('walks').checked;
   const count = {}; let km = 0; const shown = [], shownLines = [];
   for (const l of lines) {
-    const on = active.has(l.year) && (l.r.kind !== 'walk' || showWalks);
+    const on = active.has(l.year) && (l.r.kind !== 'walk' || showWalks)
+      && (cityFilter == null || l.r.city === cityFilter);
     if (on) {
       l.line.setStyle({
         color: byYear ? yearColour[l.year] : KIND_COLOUR[l.r.kind],
@@ -139,6 +163,59 @@ function refresh(fit) {
     `${parts.join(' · ')} · ${Math.round(km).toLocaleString()} km`;
   if (fit && shown.length) map.fitBounds(L.featureGroup(shown).getBounds(), { padding: [20, 20] });
 }
+
+// Replay: redraw the current selection one activity at a time, oldest first, tracing each track.
+// RUNS arrives sorted by start date (undated first), so the selection's order is already right.
+let replay = null;
+const playBtn = document.getElementById('play');
+const MS_PER_ACTIVITY = [30, 1500];  // clamp, so a handful of runs doesn't crawl and hundreds still show
+
+function cancelReplay() {
+  cancelAnimationFrame(replay.raf);
+  replay.seq.forEach(l => { l.line.setLatLngs(l.r.pts); l.line.setStyle({ weight: 2, opacity: 0.45 }); });
+  replay = null;
+  playBtn.textContent = '▶ Replay';
+}
+
+function startReplay() {
+  refresh(false);  // keep the user's view (they may be zoomed into one area), then empty the map
+  const seq = lines.filter(l => map.hasLayer(l.line));
+  if (!seq.length) return;
+  seq.forEach(l => map.removeLayer(l.line));
+  bubbles.forEach(m => map.hasLayer(m) && map.removeLayer(m));  // they would hide the tracks
+  const total = +document.getElementById('speed').value;
+  const per = Math.min(MS_PER_ACTIVITY[1], Math.max(MS_PER_ACTIVITY[0], total / seq.length));
+  const stats = document.getElementById('stats');
+  let i = 0, t0 = null, km = 0;
+  replay = { seq, raf: 0 };
+  playBtn.textContent = '■ Stop';
+
+  const begin = l => {
+    l.line.setLatLngs(l.r.pts.slice(0, 1)).setStyle({ weight: 3, opacity: 1 }).addTo(map);
+    stats.textContent = `${l.r.date || 'undated'} · ${l.r.name} · ${i + 1} / ${seq.length} · ` +
+      `${Math.round(km + l.r.km).toLocaleString()} km`;
+  };
+  begin(seq[0]);
+  const step = ts => {
+    if (t0 == null) t0 = ts;
+    const l = seq[i], frac = (ts - t0) / per;
+    if (frac < 1) {
+      l.line.setLatLngs(l.r.pts.slice(0, Math.max(2, Math.ceil(frac * l.r.pts.length))));
+    } else {  // this one is done: settle it to the normal style and start the next
+      l.line.setLatLngs(l.r.pts).setStyle({ weight: 2, opacity: 0.45 });
+      km += l.r.km;
+      if (++i >= seq.length) { cancelReplay(); refresh(false); return; }
+      t0 = ts;
+      begin(seq[i]);
+    }
+    replay.raf = requestAnimationFrame(step);
+  };
+  replay.raf = requestAnimationFrame(step);
+}
+
+playBtn.onclick = () => {
+  if (replay) { cancelReplay(); refresh(false); } else startReplay();
+};
 
 const yearsEl = document.getElementById('years');
 const allBtn = document.createElement('button');
